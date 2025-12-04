@@ -1,5 +1,6 @@
 from pathlib import Path
 import sys
+from collections.abc import Sequence
 
 import numpy as np
 import pandas as pd
@@ -17,10 +18,10 @@ from src.utils_io import read_parquet  # type: ignore
 
 @st.cache_data
 def load_data() -> pd.DataFrame:
+    """Load processed Parquet and ensure basic time columns exist."""
     df = read_parquet(PROCESSED_FILE)
     df["timestamp"] = pd.to_datetime(df["timestamp"])
 
-    # Ensure helper columns exist
     if "hour" not in df.columns:
         df["hour"] = df["timestamp"].dt.hour
     if "day_of_week" not in df.columns:
@@ -36,25 +37,58 @@ def load_data() -> pd.DataFrame:
 def filter_data(df: pd.DataFrame) -> pd.DataFrame:
     st.sidebar.header("Filters")
 
-    # Date range filter
-    date_min = df["timestamp"].dt.date.min()
-    date_max = df["timestamp"].dt.date.max()
+    # --- Date presets ---
+    min_ts = df["timestamp"].min()
+    max_ts = df["timestamp"].max()
+    min_date = min_ts.date()
+    max_date = max_ts.date()
 
-    date_range = st.sidebar.date_input(
+    preset = st.sidebar.radio(
         "Date range",
-        value=[date_min, date_max],
-        min_value=date_min,
-        max_value=date_max,
+        options=[
+            "Full history",
+            "Last 30 days",
+            "Last 90 days",
+            "Year to date",
+            "Custom",
+        ],
+        index=1,  # default: Last 30 days
     )
 
-    if isinstance(date_range, list) and len(date_range) == 2:
-        start_date, end_date = date_range
-        mask = (df["timestamp"].dt.date >= start_date) & (
-            df["timestamp"].dt.date <= end_date
-        )
-        df = df.loc[mask].copy()
+    if preset == "Full history":
+        start_date, end_date = min_date, max_date
 
-    # Aggregation level
+    elif preset == "Last 30 days":
+        start_date = max_date - pd.Timedelta(days=30)
+        end_date = max_date
+
+    elif preset == "Last 90 days":
+        start_date = max_date - pd.Timedelta(days=90)
+        end_date = max_date
+
+    elif preset == "Year to date":
+        start_date = pd.to_datetime(f"{max_date.year}-01-01").date()
+        end_date = max_date
+
+    else:  # Custom
+        date_range = st.sidebar.date_input(
+            "Custom range",
+            value=[min_date, max_date],
+            min_value=min_date,
+            max_value=max_date,
+        )
+        if isinstance(date_range, Sequence) and len(date_range) == 2:
+            start_date, end_date = date_range
+        else:
+            start_date, end_date = min_date, max_date
+
+    # Apply date filter
+    mask = (df["timestamp"].dt.date >= start_date) & (
+        df["timestamp"].dt.date <= end_date
+    )
+    df = df.loc[mask].copy()
+
+    # --- Aggregation level ---
     agg_level = st.sidebar.selectbox(
         "Aggregation level",
         options=["Hourly (raw)", "Daily average"],
@@ -78,7 +112,7 @@ def filter_data(df: pd.DataFrame) -> pd.DataFrame:
         # Recreate time-based features after aggregation
         grouped["day_of_week"] = grouped["timestamp"].dt.dayofweek
         grouped["is_weekend"] = grouped["day_of_week"].isin([5, 6]).astype(int)
-        grouped["hour"] = 0  # dummy, not really used in daily mode
+        grouped["hour"] = 0  # dummy in daily mode
         grouped["date"] = grouped["timestamp"].dt.date
 
         df = grouped
@@ -166,7 +200,6 @@ def show_patterns(df: pd.DataFrame):
 def show_risk_extremes(df: pd.DataFrame):
     st.subheader("Risk & extremes")
 
-    # Make sure we have a date column
     if "date" not in df.columns:
         df["date"] = df["timestamp"].dt.date
 
